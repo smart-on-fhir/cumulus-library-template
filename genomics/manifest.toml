@@ -1,4 +1,4 @@
-study_prefix = "genomics"
+study_prefix = "genomics_core"
 description = "A showcase of patients with genomic data, identified through sample records."
 
 [[stages.default]]
@@ -8,28 +8,41 @@ files = ["queries/samples.sql", "queries/patients.sql"]
 
 [[stages.default]]
 type = "build:serial"
+label = "Genes associated with specific diseases"
+files = ["workflows/genomic_facts.workflow"]
+
+[[stages.default]]
+type = "build:serial"
 label = "Genomic calls and aligned annotations"
 files = [
-    "queries/disease_genes.sql",
     "queries/calls.sql",
     "queries/annotation_records.sql",
+    "queries/gene_disease.sql",
 ]
 
 [[stages.default]]
 type = "build:parallel"
-label = "Disease, gene, variant, and completeness summaries"
+label = "Disease and gene summaries"
 files = [
     "queries/disease_summary.sql",
     "queries/gene_summary.sql",
-    "queries/annotation_summary.sql",
-    "queries/annotation_disease_summary.sql",
 ]
 
 [[stages.default]]
 type = "build:serial"
-label = "Patient counts by sample availability"
-files = ["workflows/counts.workflow"]
+label = "Distinct variant and sample counts by annotation"
+files = [
+    "queries/annotation_call_records.sql",
+    "workflows/annotation_counts.workflow",
+]
 
 [[stages.default]]
 type = "export:counts"
-tables = ["genomics__count_patient_samples"]
+tables = [
+    { name = "genomics_core__gene_summary", description = "Sample and variant counts by gene" },
+    { name = "genomics_core__annotation_summary", description = "Variant counts for impact, significance, and allele frequency" },
+    { name = "genomics_core__annotation_disease_summary", description = "Variant counts by annotation and disease" },
+    { name = "genomics_core__annotation_call_summary", description = "Sample counts for impact, significance, and allele frequency" },
+    { name = "genomics_core__annotation_call_disease_summary", description = "Sample counts by annotation and disease" },
+    { name = "genomics_core__disease_summary", description = "Gene, variant, and sample counts by disease" },
+]

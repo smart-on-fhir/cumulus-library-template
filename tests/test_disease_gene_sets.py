@@ -1,64 +1,72 @@
-"""Validate expanded disease membership, evidence, and the per-disease cap."""
+"""Validate the disease CSV's memberships, evidence, and per-disease cap."""
 
-import json
+import csv
+import re
+import tomllib
 import unittest
+from collections import Counter
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
-
-import duckdb
-import sqlglot
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class DiseaseGeneSetTest(unittest.TestCase):
     def test_membership_and_evidence(self):
-        provenance = json.loads(
-            (ROOT / "genomics/data/disease_gene_provenance.json").read_text()
-        )
-        sql = (ROOT / "genomics/queries/disease_genes.sql").read_text()
-        # Athena limits a query string to 262,144 UTF-8 bytes.
-        self.assertLess(len(sql.encode()), 262144)
-        with duckdb.connect() as db:
-            db.execute(sqlglot.transpile(sql, read="trino", write="duckdb")[0])
-            actual = db.execute(
-                "SELECT disease_id, gene, source_url FROM genomics__disease_genes"
-            ).fetchall()
-        memberships = {(disease, gene) for disease, gene, _ in actual}
-        self.assertEqual(len(memberships), len(actual))
-        evidence = provenance["associations"]
-        self.assertEqual(
-            memberships, {(row["disease_id"], row["gene"].upper()) for row in evidence}
-        )
-        self.assertEqual(len(provenance["counts"]), 10)
-        for disease, expected_count in provenance["counts"].items():
-            self.assertGreater(expected_count, 3)
-            self.assertLessEqual(expected_count, 100)
-            self.assertEqual(
-                sum(d == disease for d, _ in memberships), expected_count
-            )
-            self.assertEqual(
-                sum(row["disease_id"] == disease and row["retained_starter_gene"]
-                    for row in evidence),
-                3,
-            )
-        for row in evidence:
-            self.assertTrue(row["hgnc_id"].startswith("HGNC:"))
-            if row["evidence_type"] == "gwas_mapped_susceptibility_locus":
-                association = row["strongest_association"]
-                p_value = Decimal(str(association["pvalue_mantissa"])) * (
-                    Decimal(10) ** association["pvalue_exponent"]
+        workflow_path = ROOT / "genomics/workflows/genomic_facts.workflow"
+        workflow = tomllib.loads(workflow_path.read_text())
+        self.assertEqual(workflow["config_type"], "file_upload")
+        rows = []
+        for filename in workflow["tables"]["disease_genes"]["files"]:
+            with (workflow_path.parent / filename).open(newline="") as source:
+                reader = csv.DictReader(source)
+                self.assertEqual(
+                    reader.fieldnames,
+                    ["disease_id", "disease_name", "gene", "evidence_type",
+                     "curated_date", "source_url", "notes"],
                 )
-                self.assertGreater(p_value, 0)
-                self.assertLessEqual(p_value, Decimal("5e-8"))
-                self.assertTrue(row["supporting_pubmed_ids"])
-                self.assertTrue(
-                    set(provenance["queries"][row["disease_id"]]["trait_ids"])
-                    & {trait["efo_id"] for trait in association["efo_traits"]}
+                rows.extend(reader)
+
+        memberships = {(row["disease_id"], row["gene"]) for row in rows}
+        self.assertEqual(len(memberships), len(rows))
+        expected_counts = dict.fromkeys(
+            ["type_2_diabetes", "coronary_artery_disease", "hypertension", "asthma",
+             "alzheimers_disease", "parkinsons_disease", "rheumatoid_arthritis",
+             "age_related_macular_degeneration"],
+            100,
+        )
+        expected_counts.update(psoriatic_arthritis=69, osteoporosis=84)
+        self.assertEqual(Counter(row["disease_id"] for row in rows), expected_counts)
+        disease_names = {}
+        for row in rows:
+            with self.subTest(disease=row["disease_id"], gene=row["gene"]):
+                self.assertTrue(row["gene"])
+                self.assertEqual(row["gene"], row["gene"].strip().upper())
+                self.assertTrue(row["disease_name"])
+                self.assertEqual(
+                    disease_names.setdefault(row["disease_id"], row["disease_name"]),
+                    row["disease_name"],
                 )
-            else:
-                self.assertTrue(row["retained_starter_gene"])
-        self.assertTrue(all(url.startswith("https://") for _, _, url in actual))
+                date.fromisoformat(row["curated_date"])
+                source = urlparse(row["source_url"])
+                self.assertEqual(source.scheme, "https")
+                self.assertTrue(source.netloc)
+                self.assertTrue(row["notes"])
+                self.assertIn(
+                    row["evidence_type"],
+                    {"gwas_mapped_susceptibility_locus", "susceptibility_locus"},
+                )
+                if row["evidence_type"] == "gwas_mapped_susceptibility_locus":
+                    self.assertEqual(source.netloc, "www.ebi.ac.uk")
+                    self.assertRegex(source.path, r"/gwas/rest/api/v2/associations/\d+$")
+                    match = re.search(r"P=([^;]+); PMID=(\d+);", row["notes"])
+                    self.assertIsNotNone(match)
+                    p_value = Decimal(match[1])
+                    self.assertGreater(p_value, 0)
+                    self.assertLessEqual(p_value, Decimal("5e-8"))
+                    self.assertRegex(row["notes"], r"supporting publications \(snapshot\)=[1-9]\d*")
 
 
 if __name__ == "__main__":

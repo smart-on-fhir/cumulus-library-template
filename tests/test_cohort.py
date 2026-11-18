@@ -39,13 +39,13 @@ class CohortTest(unittest.TestCase):
                 connection.execute(sql.replace("cardinality(", "array_length("))
             self.assertEqual(
                 connection.execute(
-                    "SELECT * FROM genomics__patients ORDER BY subject_ref"
+                    "SELECT * FROM genomics_core__patients ORDER BY subject_ref"
                 ).fetchall(),
                 [("Patient/a", 2, 0), ("Patient/b", 1, 0),
                  ("Patient/c", 0, 1), ("Patient/d", 1, 0)],
             )
             self.assertEqual(
-                connection.execute("SELECT count(*) FROM genomics__samples").fetchone()[0],
+                connection.execute("SELECT count(*) FROM genomics_core__samples").fetchone()[0],
                 5,
             )
 

@@ -1,4 +1,4 @@
-CREATE TABLE genomics__annotation_records AS
+CREATE TABLE genomics_core__annotation_records AS
 WITH annotation_values AS (
     SELECT a.vrs_id, a.key, u.annotation_index, u.annotation_value
     FROM annotation AS a
@@ -10,7 +10,7 @@ WITH annotation_values AS (
         'IHL_ANN__impact', 'IHL_ANN__clinvar_significance', 'IHL_ANN__gnomad_af'
     )
     AND EXISTS (
-        SELECT 1 FROM genomics__calls AS c
+        SELECT 1 FROM genomics_core__calls AS c
         WHERE c.vrs_id = a.vrs_id
     )
 ), pivoted AS (

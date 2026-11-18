@@ -1,6 +1,5 @@
 """Execute Athena SQL through SQLGlot/DuckDB against adversarial synthetic records."""
 
-import json
 import tomllib
 import unittest
 from pathlib import Path
@@ -8,14 +7,14 @@ from pathlib import Path
 import duckdb
 import sqlglot
 
+from cumulus_library import study_manifest
+from cumulus_library.builders.counts_builder import CountsBuilder
+
 STUDY = Path(__file__).resolve().parents[1] / "genomics"
 
 
 class SummaryTest(unittest.TestCase):
     def setUp(self):
-        self.gene_set_counts = json.loads(
-            (STUDY / "data/disease_gene_provenance.json").read_text()
-        )["counts"]
         self.db = duckdb.connect()
         self.addCleanup(self.db.close)
         self.db.execute("""
@@ -35,14 +34,28 @@ class SummaryTest(unittest.TestCase):
         """)
 
     def build(self):
-        manifest = tomllib.loads((STUDY / "manifest.toml").read_text())
-        for stage in manifest["stages"]["default"]:
+        manifest = study_manifest.StudyManifest(STUDY)
+        config = tomllib.loads((STUDY / "manifest.toml").read_text())
+        for stage in config["stages"]["default"]:
             for filename in stage.get("files", []):
-                if filename.endswith(".sql"):
-                    sql = sqlglot.transpile(
-                        (STUDY / filename).read_text(), read="trino", write="duckdb"
-                    )[0]
-                    self.db.execute(sql)
+                path = STUDY / filename
+                if path.suffix == ".sql":
+                    queries = [path.read_text()]
+                else:
+                    workflow = tomllib.loads(path.read_text())
+                    if workflow["config_type"] == "file_upload":
+                        for name, table in workflow["tables"].items():
+                            self.db.read_csv(
+                                [str(path.parent / file) for file in table["files"]],
+                                all_varchar=True,
+                            ).create(f"{config['study_prefix']}__{name}")
+                        continue
+                    self.assertEqual(workflow["config_type"], "counts")
+                    builder = CountsBuilder(manifest, toml_config_path=path)
+                    builder.prepare_queries(config=None, manifest=manifest)
+                    queries = builder.queries
+                for query in queries:
+                    self.db.execute(sqlglot.transpile(query, read="trino", write="duckdb")[0])
 
     def seed(self):
         self.db.executemany(
@@ -116,98 +129,117 @@ class SummaryTest(unittest.TestCase):
                     [vrs_id, "IHL_ANN__" + key, values],
                 )
 
-    def categories(self, scope_type="cohort", scope_id="all"):
-        return {
-            category: (variants, patients)
-            for category, variants, patients in self.db.execute(
-                "SELECT category, variant_count, patient_count "
-                "FROM genomics__variant_summary WHERE scope_type=? AND scope_id=?",
-                [scope_type, scope_id],
-            ).fetchall()
-        }
-
-    def test_counts_deduplication_and_thresholds(self):
-        self.seed()
-        self.build()
-        counts = self.categories()
-        self.assertEqual(counts["all_variants"], (7, 2))
-        self.assertEqual(counts["high_consequence"], (3, 2))
-        self.assertEqual(counts["pathogenic_or_likely_pathogenic"], (3, 2))
-        self.assertEqual(counts["rare"], (2, 2))
-        self.assertEqual(counts["frequency_unknown"], (3, 1))
-        self.assertEqual(counts["high_and_significant_and_rare"], (2, 2))
-        self.assertEqual(
-            self.db.execute(
-                "SELECT patient_count, variant_count, genes_with_variants, "
-                "genes_in_set, cohort_patient_count FROM genomics__disease_summary "
-                "WHERE disease_id='type_2_diabetes'"
-            ).fetchone(),
-            (2, 2, 1, self.gene_set_counts["type_2_diabetes"], 7),
-        )
-
-    def test_annotation_alignment_and_unfiltered_cohort(self):
-        self.seed()
-        self.build()
-        # HIGH/P-LP in v1's second transcript belongs to IL33, not TCF7L2.
-        self.assertEqual(self.categories("gene", "TCF7L2")["high_consequence"], (1, 1))
-        self.assertEqual(self.categories("gene", "TCF7L2")["high_and_rare"], (0, 0))
-        self.assertEqual(self.categories("gene", "IL33")["high_and_rare"], (1, 2))
-        # Variants in genes outside the starter sets still enter cohort summaries.
-        self.assertEqual(self.categories("gene", "UNLISTED")["rare"], (1, 1))
-
-    def test_no_calls_and_quality(self):
+    def test_counts_deduplication(self):
         self.seed()
         self.build()
         self.assertEqual(
             self.db.execute(
-                "SELECT variant_count, patient_count FROM genomics__call_summary "
-                "WHERE call_status='no_call'"
-            ).fetchone(),
-            (2, 1),
-        )
-        quality = dict(self.db.execute("SELECT * FROM genomics__data_quality_summary").fetchall())
-        self.assertEqual(quality["ambiguous_sample_indexes"], 1)
-        self.assertEqual(quality["unusable_cohort_sample_index_rows"], 2)
-        self.assertEqual(quality["unmapped_call_sample_indexes"], 2)
-        self.assertEqual(quality["invalid_frequency_annotation_records"], 1)
-        self.assertEqual(quality["carried_variants_missing_variant_row"], 1)
-        self.assertEqual(quality["unequal_annotation_array_lengths"], 0)
-
-    def test_joins_and_sample_counts_use_numeric_indices(self):
-        self.seed()
-        self.build()
-        self.assertEqual(
-            self.db.execute(
-                "SELECT DISTINCT sample_index FROM genomics__calls ORDER BY sample_index"
+                "SELECT gene, sample_count, variant_count FROM genomics_core__gene_summary "
+                "ORDER BY gene"
             ).fetchall(),
-            [(1,), (2,), (3,), (4,)],
+            [("IL33", 1, 3), ("TCF7L2", 4, 2), ("UNLISTED", 1, 1)],
         )
         self.assertEqual(
             self.db.execute(
-                "SELECT sample_count FROM genomics__patients WHERE subject_ref='Patient/a'"
-            ).fetchone()[0],
-            2,
-        )
-        self.assertEqual(
-            self.db.execute(
-                "SELECT sample_count FROM genomics__call_summary WHERE call_status='alternate'"
-            ).fetchone()[0],
-            3,
+                "SELECT genes_with_variants, variant_count, sample_count "
+                "FROM genomics_core__disease_summary WHERE disease_id='type_2_diabetes'"
+            ).fetchone(),
+            (1, 2, 4),
         )
 
-    def test_empty_cohort_and_zero_count_sets(self):
+    def test_annotation_alignment_and_frequency_buckets(self):
+        self.seed()
         self.build()
-        self.assertEqual(self.categories()["all_variants"], (0, 0))
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM genomics__disease_summary").fetchone()[0], 10
+            self.db.execute(
+                "SELECT gene, impact, clinvar_significance, gnomad_af_text "
+                "FROM genomics_core__annotation_records WHERE vrs_id='v1' ORDER BY impact"
+            ).fetchall(),
+            [("TCF7L2", "HIGH", "Likely_pathogenic", "RARE"),
+             ("TCF7L2", "LOW", "Benign", "RARE")],
         )
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM genomics__gene_summary").fetchone()[0],
-            sum(self.gene_set_counts.values()),
+            self.db.execute(
+                "SELECT vrs_id, gnomad_af_text FROM genomics_core__annotation_records "
+                "WHERE vrs_id IN ('v2', 'v3', 'v5') ORDER BY vrs_id, gnomad_af"
+            ).fetchall(),
+            [("v2", "LOW FREQUENCY"), ("v3", "NOT IN GNOMAD"),
+             ("v5", "RARE"), ("v5", "LOW FREQUENCY")],
         )
-        self.assertIsNone(
-            self.db.execute("SELECT patient_percent FROM genomics__variant_summary LIMIT 1")
-            .fetchone()[0]
+        # Out-of-set genes still contribute to the cohort annotation cube.
+        self.assertEqual(
+            self.db.execute(
+                "SELECT cnt FROM genomics_core__annotation_summary "
+                "WHERE impact IS NULL AND clinvar_significance IS NULL AND gnomad_af_text IS NULL"
+            ).fetchone(),
+            (6,),
+        )
+
+    def test_call_filter_and_missing_variant(self):
+        self.seed()
+        self.db.execute("""
+            INSERT INTO variant VALUES ('1', 100, 'A', ['T'], 'filtered', 'TCF7L2');
+            INSERT INTO sample_variant VALUES
+                ('filtered', '-1/-1', [1], 'file1'),
+                ('filtered', '-1/0', [1], 'file1'),
+                ('filtered', '0/-1', [1], 'file1');
+        """)
+        self.build()
+        self.assertEqual(
+            self.db.execute(
+                "SELECT DISTINCT vrs_id FROM genomics_core__calls ORDER BY vrs_id"
+            ).fetchall(),
+            [("v1",), ("v2",), ("v3",), ("v4",), ("v5",), ("v6",)],
+        )
+        # Calls require a matching variant row as well as a cohort sample index.
+        self.assertEqual(
+            self.db.execute(
+                "SELECT count(*) FROM genomics_core__calls WHERE vrs_id IN ('v7', 'outside')"
+            ).fetchone(),
+            (0,),
+        )
+
+    def test_joins_use_numeric_indices_and_counts_use_sample_ids(self):
+        self.seed()
+        self.build()
+        self.assertEqual(
+            self.db.execute(
+                "SELECT DISTINCT sample_id FROM genomics_core__calls ORDER BY sample_id"
+            ).fetchall(),
+            [("sample-a",), ("sample-b",), ("sample-f",), ("sample-g",)],
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT sample_count FROM genomics_core__patients WHERE subject_ref='Patient/a'"
+            ).fetchone(),
+            (2,),
+        )
+        # Repeated calls and two numeric indices sharing sample-a count once.
+        self.assertEqual(
+            self.db.execute(
+                "SELECT cnt FROM genomics_core__annotation_call_summary "
+                "WHERE impact IS NULL AND clinvar_significance IS NULL AND gnomad_af_text IS NULL"
+            ).fetchone(),
+            (4,),
+        )
+
+    def test_empty_cohort_and_zero_count_gene_memberships(self):
+        self.build()
+        for table in ("disease_summary", "gene_summary", "annotation_summary",
+                      "annotation_disease_summary", "annotation_call_summary",
+                      "annotation_call_disease_summary"):
+            with self.subTest(table=table):
+                self.assertEqual(
+                    self.db.execute(f"SELECT count(*) FROM genomics_core__{table}").fetchone(),
+                    (0,),
+                )
+        # The gene/disease membership table retains unobserved memberships.
+        self.assertEqual(
+            self.db.execute(
+                "SELECT count(*), max(variant_count), max(patient_count) "
+                "FROM genomics_core__gene_disease"
+            ).fetchone(),
+            (953, 0, 0),
         )
 
 
