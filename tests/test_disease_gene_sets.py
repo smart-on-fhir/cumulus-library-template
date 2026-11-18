@@ -15,7 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DiseaseGeneSetTest(unittest.TestCase):
     def test_membership_and_evidence(self):
-        workflow_path = ROOT / "genomics/workflows/genomic_facts.workflow"
+        study = ROOT / "genomic_facts"
+        manifest = tomllib.loads((study / "manifest.toml").read_text())
+        self.assertEqual(manifest["study_prefix"], "genomic_facts")
+        self.assertEqual(manifest["stages"]["default"][0]["type"], "build:serial")
+        workflow_path = study / manifest["stages"]["default"][0]["files"][0]
         workflow = tomllib.loads(workflow_path.read_text())
         self.assertEqual(workflow["config_type"], "file_upload")
         rows = []

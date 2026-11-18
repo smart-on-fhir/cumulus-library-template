@@ -1,0 +1,20 @@
+study_prefix = "genomics_disease"
+description = "Disease-associated genomic summaries."
+
+[[stages.default]]
+type = "build:parallel"
+label = "Disease and gene summaries"
+files = ["queries/gene_disease.sql", "queries/disease_summary.sql"]
+
+[[stages.default]]
+type = "build:parallel"
+label = "Distinct variant and sample counts by annotation and disease"
+files = ["workflows/annotation_disease_counts.workflow"]
+
+[[stages.default]]
+type = "export:counts"
+tables = [
+    { name = "genomics_disease__annotation_disease_summary", description = "Variant counts by annotation and disease" },
+    { name = "genomics_disease__annotation_call_disease_summary", description = "Sample counts by annotation and disease" },
+    { name = "genomics_disease__disease_summary", description = "Gene, variant, and sample counts by disease" },
+]

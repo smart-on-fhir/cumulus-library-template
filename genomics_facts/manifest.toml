@@ -1,0 +1,7 @@
+study_prefix = "genomics_facts"
+description = "Curated disease and gene associations."
+
+[[stages.default]]
+type = "build:serial"
+label = "Genes associated with specific diseases"
+files = ["workflows/genomic_facts.workflow"]

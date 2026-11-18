@@ -10,7 +10,7 @@ import sqlglot
 from cumulus_library import study_manifest
 from cumulus_library.builders.counts_builder import CountsBuilder
 
-STUDY = Path(__file__).resolve().parents[1] / "genomics"
+STUDY = Path(__file__).resolve().parents[1] / "genomics_core"
 
 
 class SummaryTest(unittest.TestCase):
@@ -34,28 +34,30 @@ class SummaryTest(unittest.TestCase):
         """)
 
     def build(self):
-        manifest = study_manifest.StudyManifest(STUDY)
-        config = tomllib.loads((STUDY / "manifest.toml").read_text())
-        for stage in config["stages"]["default"]:
-            for filename in stage.get("files", []):
-                path = STUDY / filename
-                if path.suffix == ".sql":
-                    queries = [path.read_text()]
-                else:
-                    workflow = tomllib.loads(path.read_text())
-                    if workflow["config_type"] == "file_upload":
-                        for name, table in workflow["tables"].items():
-                            self.db.read_csv(
-                                [str(path.parent / file) for file in table["files"]],
-                                all_varchar=True,
-                            ).create(f"{config['study_prefix']}__{name}")
-                        continue
-                    self.assertEqual(workflow["config_type"], "counts")
-                    builder = CountsBuilder(manifest, toml_config_path=path)
-                    builder.prepare_queries(config=None, manifest=manifest)
-                    queries = builder.queries
-                for query in queries:
-                    self.db.execute(sqlglot.transpile(query, read="trino", write="duckdb")[0])
+        for study in (STUDY, STUDY.parent / "genomics_disease"):
+            if study != STUDY:
+                facts = STUDY.parent / "genomic_facts"
+                facts_config = tomllib.loads((facts / "manifest.toml").read_text())
+                workflow_path = facts / facts_config["stages"]["default"][0]["files"][0]
+                workflow = tomllib.loads(workflow_path.read_text())
+                for name, table in workflow["tables"].items():
+                    self.db.read_csv(
+                        [str(workflow_path.parent / file) for file in table["files"]],
+                        all_varchar=True,
+                    ).create(f"{facts_config['study_prefix']}__{name}")
+            manifest = study_manifest.StudyManifest(study)
+            config = tomllib.loads((study / "manifest.toml").read_text())
+            for stage in config["stages"]["default"]:
+                for filename in stage.get("files", []):
+                    path = study / filename
+                    if path.suffix == ".sql":
+                        queries = [path.read_text()]
+                    else:
+                        builder = CountsBuilder(manifest, toml_config_path=path)
+                        builder.prepare_queries(config=None, manifest=manifest)
+                        queries = builder.queries
+                    for query in queries:
+                        self.db.execute(sqlglot.transpile(query, read="trino", write="duckdb")[0])
 
     def seed(self):
         self.db.executemany(
@@ -142,7 +144,7 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(
             self.db.execute(
                 "SELECT genes_with_variants, variant_count, sample_count "
-                "FROM genomics_core__disease_summary WHERE disease_id='type_2_diabetes'"
+                "FROM genomics_disease__disease_summary WHERE disease_id='type_2_diabetes'"
             ).fetchone(),
             (1, 2, 4),
         )
@@ -225,19 +227,24 @@ class SummaryTest(unittest.TestCase):
 
     def test_empty_cohort_and_zero_count_gene_memberships(self):
         self.build()
-        for table in ("disease_summary", "gene_summary", "annotation_summary",
-                      "annotation_disease_summary", "annotation_call_summary",
-                      "annotation_call_disease_summary"):
+        for table in ("gene_summary", "annotation_summary", "annotation_call_summary"):
             with self.subTest(table=table):
                 self.assertEqual(
                     self.db.execute(f"SELECT count(*) FROM genomics_core__{table}").fetchone(),
+                    (0,),
+                )
+        for table in ("disease_summary", "annotation_disease_summary",
+                      "annotation_call_disease_summary"):
+            with self.subTest(table=table):
+                self.assertEqual(
+                    self.db.execute(f"SELECT count(*) FROM genomics_disease__{table}").fetchone(),
                     (0,),
                 )
         # The gene/disease membership table retains unobserved memberships.
         self.assertEqual(
             self.db.execute(
                 "SELECT count(*), max(variant_count), max(patient_count) "
-                "FROM genomics_core__gene_disease"
+                "FROM genomics_disease__gene_disease"
             ).fetchone(),
             (953, 0, 0),
         )

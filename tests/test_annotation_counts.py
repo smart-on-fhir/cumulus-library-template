@@ -10,7 +10,7 @@ import sqlglot
 from cumulus_library import study_manifest
 from cumulus_library.builders.counts_builder import CountsBuilder
 
-STUDY = Path(__file__).resolve().parents[1] / "genomics"
+STUDY = Path(__file__).resolve().parents[1] / "genomics_core"
 WORKFLOW = "workflows/annotation_counts.workflow"
 
 
@@ -31,8 +31,8 @@ class AnnotationCountsTest(unittest.TestCase):
                 ('v1', 'OUTSIDE', 'MODERATE', 'Uncertain', 'RARE'),
                 ('v2', 'G1', 'HIGH', 'Pathogenic', 'RARE'),
                 ('v3', 'OUTSIDE', NULL, NULL, 'NOT IN GNOMAD');
-            CREATE TABLE genomics_core__disease_genes (gene VARCHAR, disease_id VARCHAR);
-            INSERT INTO genomics_core__disease_genes VALUES
+            CREATE TABLE genomics_facts__disease_genes (gene VARCHAR, disease_id VARCHAR);
+            INSERT INTO genomics_facts__disease_genes VALUES
                 ('G1', 'd1'), ('G2', 'd1'), ('G1', 'd2');
             CREATE TABLE genomics_core__calls (vrs_id VARCHAR, sample_id VARCHAR);
             INSERT INTO genomics_core__calls VALUES
@@ -42,11 +42,12 @@ class AnnotationCountsTest(unittest.TestCase):
         """)
         query = (STUDY / "queries/annotation_call_records.sql").read_text()
         self.db.execute(sqlglot.transpile(query, read="trino", write="duckdb")[0])
-        manifest = study_manifest.StudyManifest(STUDY)
-        builder = CountsBuilder(manifest, toml_config_path=STUDY / WORKFLOW)
-        builder.prepare_queries(config=None, manifest=manifest)
-        for query in builder.queries:
-            self.db.execute(sqlglot.transpile(query, read="trino", write="duckdb")[0])
+        for study in (STUDY, STUDY.parent / "genomics_disease"):
+            manifest = study_manifest.StudyManifest(study)
+            builder = CountsBuilder(manifest, toml_config_path=study / WORKFLOW)
+            builder.prepare_queries(config=None, manifest=manifest)
+            for query in builder.queries:
+                self.db.execute(sqlglot.transpile(query, read="trino", write="duckdb")[0])
 
     def test_distinct_variants_and_subtotals(self):
         self.assertEqual(
@@ -80,7 +81,7 @@ class AnnotationCountsTest(unittest.TestCase):
     def test_disease_join_deduplicates_genes_and_diseases(self):
         self.assertEqual(
             self.db.execute("""
-                SELECT disease_id, cnt FROM genomics_core__annotation_disease_summary
+                SELECT disease_id, cnt FROM genomics_disease__annotation_disease_summary
                 WHERE impact = 'HIGH' AND clinvar_significance = 'Pathogenic'
                     AND gnomad_af_text = 'RARE' AND disease_id IS NOT NULL
                 ORDER BY disease_id
@@ -90,7 +91,7 @@ class AnnotationCountsTest(unittest.TestCase):
         # Outside genes are excluded; cross-disease membership is counted once.
         self.assertEqual(
             self.db.execute("""
-                SELECT cnt FROM genomics_core__annotation_disease_summary
+                SELECT cnt FROM genomics_disease__annotation_disease_summary
                 WHERE impact IS NULL AND clinvar_significance IS NULL
                     AND gnomad_af_text IS NULL AND disease_id IS NULL
             """).fetchone(),
@@ -129,7 +130,7 @@ class AnnotationCountsTest(unittest.TestCase):
     def test_distinct_samples_by_disease(self):
         self.assertEqual(
             self.db.execute("""
-                SELECT disease_id, cnt FROM genomics_core__annotation_call_disease_summary
+                SELECT disease_id, cnt FROM genomics_disease__annotation_call_disease_summary
                 WHERE impact = 'HIGH' AND clinvar_significance = 'Pathogenic'
                     AND gnomad_af_text = 'RARE' AND disease_id IS NOT NULL
                 ORDER BY disease_id
@@ -140,7 +141,7 @@ class AnnotationCountsTest(unittest.TestCase):
         # The sample with only an out-of-set variant is excluded from the total.
         self.assertEqual(
             self.db.execute("""
-                SELECT cnt FROM genomics_core__annotation_call_disease_summary
+                SELECT cnt FROM genomics_disease__annotation_call_disease_summary
                 WHERE impact IS NULL AND clinvar_significance IS NULL
                     AND gnomad_af_text IS NULL AND disease_id IS NULL
             """).fetchone(),
@@ -149,7 +150,7 @@ class AnnotationCountsTest(unittest.TestCase):
         # Effects on an out-of-set gene must not acquire another gene's disease.
         self.assertEqual(
             self.db.execute("""
-                SELECT count(*) FROM genomics_core__annotation_call_disease_summary
+                SELECT count(*) FROM genomics_disease__annotation_call_disease_summary
                 WHERE impact = 'MODERATE'
             """).fetchone(),
             (0,),
@@ -167,14 +168,26 @@ class AnnotationCountsTest(unittest.TestCase):
         helper = "queries/annotation_call_records.sql"
         self.assertLess(files.index("queries/annotation_records.sql"), files.index(helper))
         self.assertLess(files.index("queries/calls.sql"), files.index(helper))
-        self.assertLess(files.index("workflows/genomic_facts.workflow"), files.index(WORKFLOW))
+        self.assertNotIn("workflows/genomic_facts.workflow", files)
         self.assertLess(files.index(helper), files.index(WORKFLOW))
         exports = [
             table["name"] if isinstance(table, dict) else table
             for action in manifest["stages"]["default"]
             if action["type"] == "export:counts" for table in action["tables"]
         ]
-        self.assertIn("genomics_core__annotation_call_disease_summary", exports)
+        self.assertNotIn("genomics_disease__annotation_call_disease_summary", exports)
+        for path in STUDY.rglob("*"):
+            if path.is_file():
+                self.assertNotIn("disease", path.read_text().lower(), str(path))
+        disease = STUDY.parent / "genomics_disease"
+        disease_manifest = tomllib.loads((disease / "manifest.toml").read_text())
+        self.assertEqual(disease_manifest["study_prefix"], "genomics_disease")
+        disease_exports = [table["name"] for action in disease_manifest["stages"]["default"]
+                           if action["type"] == "export:counts" for table in action["tables"]]
+        self.assertIn("genomics_disease__annotation_call_disease_summary", disease_exports)
+        for action in disease_manifest["stages"]["default"]:
+            for name in action.get("files", []):
+                self.assertTrue((disease / name).is_file(), name)
         self.assertNotIn("queries/annotation_summary.sql", files)
         self.assertNotIn("queries/annotation_disease_summary.sql", files)
         for name in files:

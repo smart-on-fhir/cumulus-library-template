@@ -1,8 +1,9 @@
 # Disease gene set selection
 
-The SQL in `genomics/queries/disease_genes.sql` creates the ten gene sets locally
-at study build time. There are no network calls or extra database dependencies
-in the study. Each disease has at most 100 distinct normalized gene symbols.
+The `genomic_facts` study loads the ten gene sets from
+`genomic_facts/workflows/diseases.csv` at build time. Build it before the
+`genomics_disease` study, which uses the resulting `genomics_facts__disease_genes` table.
+The upload requires no network calls. Each disease has at most 100 distinct normalized gene symbols.
 
 ## Evidence sources
 
@@ -11,15 +12,9 @@ association snapshot from the
 [GWAS Catalog REST API v2](https://www.ebi.ac.uk/gwas/docs/programmatic-access/rest-api/),
 Catalog release **2026-10-29**, retrieved **2026-11-10**. Gene names are validated
 against the [HGNC complete approved gene set](https://www.genenames.org/download/archive/).
-Canonical HGNC symbols are preserved in the provenance file; the SQL uppercases
-them to match the study's existing symbol normalization.
+The CSV stores normalized uppercase gene symbols.
 
-The machine-readable snapshot is
-`genomics/data/disease_gene_provenance.json`. It contains the exact selected
-trait IDs, request URLs and pagination metadata, candidate counts, selected
-genes, HGNC IDs, supporting publication/association IDs, and the strongest
-association record for each added gene. The SQL also retains a source URL and
-selection notes on each gene–disease row.
+The CSV retains a source URL and selection notes on each gene–disease row.
 
 ## Selection rules
 
@@ -94,4 +89,4 @@ Only the eligible genes surviving the stated filters enter the candidate pool.
 Candidate counts exclude original anchor genes without qualifying GWAS mapping
 in this snapshot. Thus the retained anchors can make a final set slightly larger
 than the eligible GWAS candidate pool, while never exceeding the 100-gene cap.
-The query uses 77,699 UTF-8 bytes, below Athena's 262,144-byte query limit.
+

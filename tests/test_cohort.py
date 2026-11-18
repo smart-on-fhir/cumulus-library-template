@@ -4,7 +4,7 @@ from pathlib import Path
 
 import duckdb
 
-STUDY = Path(__file__).resolve().parents[1] / "genomics"
+STUDY = Path(__file__).resolve().parents[1] / "genomics_core"
 
 
 class CohortTest(unittest.TestCase):
