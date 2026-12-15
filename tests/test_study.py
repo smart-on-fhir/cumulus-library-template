@@ -41,6 +41,7 @@ def test_study_run(tmp_path):
         "template__encounter",
         "template__encounter_valueset",
         "template__lib_build_source",
+        "template__lib_ref_summary",
         "template__lib_transactions",
         "template__meta_date",
         "template__meta_version",
@@ -56,8 +57,12 @@ def test_study_run(tmp_path):
         f"SELECT * FROM {STUDY_NAME}__count_encounter ORDER BY ALL"
     ).fetchall()
     print(encounter_count)
-    assert encounter_count[0] == (12, "AMB", "2018-01-01", "ambulatory")
-    assert encounter_count[-1] == (12, "AMB", None, "ambulatory")
+    assert encounter_count == [
+        (12, "AMB", "2018-01-01", "ambulatory"),
+        (12, "AMB", None, "ambulatory"),
+        (12, None, "2018-01-01", None),
+        (12, None, None, None),
+    ]
 
 
 def duckdb_args(args: list, tmp_path, stats=False):
