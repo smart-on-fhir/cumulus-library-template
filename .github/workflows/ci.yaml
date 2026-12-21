@@ -15,41 +15,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  unittest:
-    name: unit tests
-    strategy:
-      matrix:
-        python-version: ["3.11","3.12","3.13"]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python 
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install . --group test
-      - name: Test with pytest
-        # when you change the study base folder, update the below
-        run: |
-          python -m pytest --cov-report xml --cov=cumulus_library_template tests
-      - name: Log missing coverage
-        run: |
-          coverage report -m --skip-covered
-      - name: Generate coverage report
-        if: github.ref != 'refs/heads/main'
-        uses: orgoro/coverage@v3.3.1
-        with:
-            coverageFile: coverage.xml
-            token: ${{ secrets.GITHUB_TOKEN }}
-            thresholdAll: 0
-            thresholdNew: 0
-            thresholdModified: 0
+  
+  unit-test:
+    uses: smart-on-fhir/smart-actions/.github/workflows/unit-testing-template.yaml@main
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      PYTHON_VERSIONS: '["3.11", "3.12", "3.13"]'
+      PROJECT_NAME: cumulus_library_template
+      THRESHOLD_ALL: .91
 
 
   lint:

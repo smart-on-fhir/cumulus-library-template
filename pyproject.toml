@@ -44,8 +44,6 @@ build-backend = "flit_core.buildapi"
 dev = [
     "ruff < 0.15",
     "pre-commit",
-]
-test = [
     "pytest",
     "pytest-cov"
 ]
