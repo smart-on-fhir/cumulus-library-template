@@ -24,7 +24,6 @@ jobs:
     with:
       PYTHON_VERSIONS: '["3.11", "3.12", "3.13"]'
       PROJECT_NAME: cumulus_library_template
-      THRESHOLD_ALL: .91
 
 
   lint:
